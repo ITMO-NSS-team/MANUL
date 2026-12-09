@@ -9,7 +9,8 @@ class IntrinsicNN:
                  train_targets: torch.Tensor,
                  latent_len: int,
                  epochs: int = 150,
-                 plot_convergence: bool = True
+                 plot_convergence: bool = True,
+                 weight_decay: float = 0.01
                  ):
 
         self.features = train_features
@@ -18,6 +19,7 @@ class IntrinsicNN:
         self.plot_convergence = plot_convergence
         self.device = self.init_device()
         self.latent_len = latent_len
+        self.weight_decay = weight_decay
         self._init_model(latent_len)
         self.convergence_history = None
         self.loss = None
@@ -65,7 +67,7 @@ class IntrinsicNN:
         self.features = self.features.to(torch.float32).to(self.device)
         self.targets = self.targets.to(torch.float32).to(self.device)
 
-        optim = torch.optim.AdamW(params=self.model.parameters(), lr=0.01)
+        optim = torch.optim.AdamW(params=self.model.parameters(), lr=0.01, weight_decay=self.weight_decay)
         criterion = nn.MSELoss()
 
         losses = []
