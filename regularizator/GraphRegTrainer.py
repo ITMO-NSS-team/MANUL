@@ -226,9 +226,9 @@ class GraphRegTrainer:
 
         Args:
             plot_convergence: whether to plot convergence graphs after training
-            adaptive_lambda: adaptive lambda method - False (disabled) or 'sobol' (once after 10% epochs)
+            adaptive_lambda: False or None for fixed weights, or 'sobol' to estimate weights once
             early_stopping_patience: number of epochs to wait for improvement before stopping (None = no early stopping)
-            adaptive_lambda_window: number of epochs to update weights of combined loss components
+            adaptive_lambda_window: zero-based epoch after which Sobol weights are calculated for subsequent epochs
         Returns:
             self: trained model instance
         """
@@ -279,7 +279,6 @@ class GraphRegTrainer:
                 epoch_model_loss += model_loss.item()
                 epoch_graph_loss += graph_loss.item()
                 epoch_combined_loss += combined_loss.item()
-                num_batches += 1
 
             current_time = time.strftime("%H:%M:%S", time.gmtime(time.time() - start_time))
             self.convergence_history['time_spent'].append(current_time)
@@ -291,6 +290,8 @@ class GraphRegTrainer:
             self.convergence_history['model_loss'].append(avg_model_loss)
             self.convergence_history['graph_loss'].append(avg_graph_loss)
             self.convergence_history['combined_loss'].append(avg_combined_loss)
+            self.convergence_history['model_lambda'].append(float(lam_nn))
+            self.convergence_history['graph_lambda'].append(float(lam_graph))
 
             print(
                 f'  Model loss: {avg_model_loss:.6f}, Graph loss: {avg_graph_loss:.6f}, '
@@ -323,33 +324,22 @@ class GraphRegTrainer:
                                 f'Patience epoch: {increasing_counter}/{early_stopping_patience}')
                             if increasing_counter >= early_stopping_patience:
                                 print(f'\nEarly stopping triggered at epoch {epoch + 1}')
-                                self.convergence_history['model_lambda'].append(float(lam_nn))
-                                self.convergence_history['graph_lambda'].append(float(lam_graph))
                                 break
 
-            if adaptive_lambda == 'sobol':
-                if epoch < adaptive_lambda_window:
-                    self.convergence_history['model_lambda'].append(1.0)
-                    self.convergence_history['graph_lambda'].append(1.0)
-                if epoch == adaptive_lambda_window:
-                    lam_nn, lam_graph = get_adaptive_lambda_sobol(self.convergence_history['combined_loss'],
-                                                                  self.convergence_history['model_loss'],
-                                                                  self.convergence_history['graph_loss'])
-                    self.convergence_history['model_lambda'].append(float(lam_nn))
-                    self.convergence_history['graph_lambda'].append(float(lam_graph))
-                if epoch > adaptive_lambda_window:
-                    self.convergence_history['model_lambda'].append(float(lam_nn))
-                    self.convergence_history['graph_lambda'].append(float(lam_graph))
+            if adaptive_lambda == 'sobol' and epoch == adaptive_lambda_window:
+                lam_nn, lam_graph = get_adaptive_lambda_sobol(
+                    self.convergence_history['combined_loss'],
+                    self.convergence_history['model_loss'],
+                    self.convergence_history['graph_loss'],
+                )
 
         self.convergence_history['epoch'] = np.arange(1, len(self.convergence_history['model_loss']) + 1)
-        if adaptive_lambda is None:
-            self.convergence_history['model_lambda'] = np.ones(self.num_epochs)
-            self.convergence_history['graph_lambda'] = np.ones(self.num_epochs)
-        df = pd.DataFrame({
-            key: pd.Series(values)
-            for key, values in self.convergence_history.items()
-        })
-        df.to_csv(f'{self.cache_folder}/convergence_log.csv', index=False)
+        if self.cache_folder is not None:
+            df = pd.DataFrame({
+                key: pd.Series(values)
+                for key, values in self.convergence_history.items()
+            })
+            df.to_csv(os.path.join(self.cache_folder, 'convergence_log.csv'), index=False)
 
         if plot_convergence:
             self._plot_convergence()
