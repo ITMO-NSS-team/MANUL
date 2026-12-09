@@ -1,3 +1,4 @@
+import copy
 import os
 import time
 import json
@@ -35,6 +36,7 @@ class GradientIsomap:
         self.stop_criteria_value = stop_criteria_value
         self._init_device()
         self.logs_folder = self._init_logs_folder(logs_folder)
+        self.best_epoch = None
         self.best_loss = np.inf
         self.best_isomap_model = None
         self.best_distances_matrix = None
@@ -82,9 +84,12 @@ class GradientIsomap:
         isomap_optim = torch.optim.AdamW(params=isomap_model.parameters(), lr=0.0001)
         isomap_criterion = nn.MSELoss()
 
+        self.best_epoch = None
+        self.best_loss = np.inf
+        self.best_isomap_model = None
+        self.best_distances_matrix = None
         losses = []
-        best_epoch = 0
-        best_loss = np.inf
+        best_state = None
         epochs_list = []
         time_list = []
         best_reproj_features = None
@@ -104,13 +109,16 @@ class GradientIsomap:
             output = task_model.model(reproj_features)
             isomap_loss = isomap_criterion(output.to(torch.float32),
                                            self.targets.reshape_as(output).to(torch.float32))
-            losses.append(isomap_loss.item())
+            loss = isomap_loss.item()
+            losses.append(loss)
+            finite_loss = np.isfinite(loss)
 
-            if losses[-1] < best_loss or epoch == 0:
-                best_epoch = epoch
-                best_loss = losses[-1]
-                self.best_isomap_model = isomap_model
-                self.best_distances_matrix = isomap_model.distances_matrix
+            if finite_loss and loss < self.best_loss:
+                # The loss and distances describe the weights before the optimizer step.
+                self.best_epoch = epoch
+                self.best_loss = loss
+                best_state = copy.deepcopy(isomap_model.state_dict())
+                self.best_distances_matrix = isomap_model.distances_matrix.detach().clone()
                 best_reproj_features = reproj_features.cpu().detach().numpy()
                 best_outputs = output.cpu().detach().numpy()
 
@@ -137,23 +145,10 @@ class GradientIsomap:
             epochs_list.append(epoch)
             time_list.append(current_time)
 
-            stop_criteria = self._check_stop_criteria(losses[-1])
+            stop_criteria = finite_loss and self._check_stop_criteria(loss)
 
             if (self.checkpoint_each is not None and epoch % self.checkpoint_each == 0 or
                     epoch == (self.epochs - 1) or stop_criteria):
-                reproj_features = reproj_features.cpu().detach().numpy()
-                output = output.cpu().detach().numpy()
-                isomap_weights = self._isomap_weights(isomap_model)
-
-                create_visualization(
-                    epoch, losses, best_epoch, best_loss, best_reproj_features,
-                    best_outputs, reproj_features,
-                    output, self.targets,
-                    isomap_weights,
-                    isomap_eigenvalues[:3], self.checkpoint_history_folder,
-                    current_time
-                )
-
                 df = pd.DataFrame(
                     columns=['Epochs', 'Time Spent', 'Loss', 'Eigenvalues'])
                 df['Epochs'] = epochs_list
@@ -162,17 +157,33 @@ class GradientIsomap:
                 df['Eigenvalues'] = ','.join(str(float(x)) for x in isomap_eigenvalues[:3])
                 df.to_csv(f'{self.logs_folder}/convergence_log.csv', index=False)
 
-                torch.save(self.best_isomap_model.state_dict(), f'{self.logs_folder}/best_isomap_model.pt')
-                np.save(f'{self.logs_folder}/best_distance_matrix.npy', self.best_distances_matrix.detach().cpu().numpy())
-                print(f'Distances matrix saved:{self.logs_folder}/best_distance_matrix.npy')
+                isomap_weights = self._isomap_weights(isomap_model)
+                if best_state is not None:
+                    torch.save(best_state, f'{self.logs_folder}/best_isomap_model.pt')
+                    np.save(f'{self.logs_folder}/best_distance_matrix.npy', self.best_distances_matrix.cpu().numpy())
+                    print(f'Distances matrix saved:{self.logs_folder}/best_distance_matrix.npy')
+                    create_visualization(
+                        epoch, losses, self.best_epoch, self.best_loss, best_reproj_features,
+                        best_outputs, reproj_features.detach().cpu().numpy(),
+                        output.detach().cpu().numpy(), self.targets,
+                        isomap_weights, isomap_eigenvalues[:3],
+                        self.checkpoint_history_folder or self.logs_folder,
+                        current_time,
+                    )
 
-                if self.save_checkpoint_matrix:
+                if self.save_checkpoint_matrix and self.checkpoint_history_folder is not None:
                     self._save_checkpoint_weights_matrix(epoch, isomap_weights)
 
             if stop_criteria:
                 break
 
-        torch.save(self.best_isomap_model.state_dict(), f'{self.logs_folder}/best_isomap_model.pt')
+        if best_state is None:
+            raise RuntimeError('GradientIsomap observed no finite loss and could not save a best checkpoint.')
+
+        isomap_model.load_state_dict(best_state)
+        with torch.no_grad():
+            isomap_model()
+        self.best_isomap_model = isomap_model
         print(f'Train finished in {time_list[-1]}, logs folder: {self.logs_folder}')
 
     def visualize_trained(self):
