@@ -66,36 +66,48 @@ def smacof_single_pytorch(
 
 
 class FloydWarshall(torch.autograd.Function):
+    """Shortest paths for nonnegative edge weights and a fixed zero diagonal.
+
+    Infinite weights denote missing edges. When two paths have equal length,
+    the first path found is kept, including a direct edge if it ties.
+    """
+
     @staticmethod
     def forward(ctx, graph):
-        """
-        Forward pass for Floyd-Warshall algorithm.
-        """
         n_samples = graph.size(0)
         dist = graph.clone()
+        vertices = torch.arange(n_samples, device=graph.device)
+        next_hop = vertices.unsqueeze(0).expand(n_samples, n_samples)
 
-        # Run Floyd-Warshall algorithm
         for k in range(n_samples):
-            dist = torch.min(dist, dist[:, k:k+1] + dist[k:k+1, :])
-        #dist = torch.min(dist, dist[:, :, None] + dist[None, :, :])
-        # Save necessary tensors for the backward pass
-        ctx.save_for_backward(graph, dist)
+            via_k = dist[:, k:k + 1] + dist[k:k + 1, :]
+            next_hop = torch.where(via_k < dist, next_hop[:, k:k + 1], next_hop)
+            dist = torch.minimum(dist, via_k)
+
+        ctx.save_for_backward(next_hop, dist.isfinite())
         return dist
 
     @staticmethod
     def backward(ctx, grad_output):
-        """
-        Backward pass to compute gradients efficiently.
-        """
-        graph, dist = ctx.saved_tensors
-        n_samples = graph.size(0)
+        next_hop, reachable = ctx.saved_tensors
+        n_samples = next_hop.size(0)
+        vertices = torch.arange(n_samples, device=next_hop.device)
+        target = vertices.unsqueeze(0).expand_as(next_hop)
+        current = vertices.unsqueeze(1).expand_as(next_hop)
+        active = reachable & (current != target)
+        grad_edges = grad_output.new_zeros(n_samples * n_samples)
 
-        grad_input = torch.zeros_like(graph)
+        # Each active pair contributes its upstream gradient to every edge on its path.
+        for _ in range(n_samples - 1):
+            if not active.any():
+                break
+            following = next_hop[current, target]
+            edges = (current * n_samples + following)[active]
+            grad_edges.scatter_add_(0, edges, grad_output[active])
+            current = following
+            active = active & (current != target)
 
-        for k in reversed(range(n_samples)):
-            grad_input += (grad_output < (dist[:, k:k+1] + dist[k:k+1, :])).float() * grad_output
-
-        return grad_input
+        return grad_edges.view_as(next_hop)
 
 
 class TestPointShortestPaths(torch.autograd.Function):
