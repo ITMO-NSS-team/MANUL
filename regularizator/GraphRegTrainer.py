@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import pairwise_distances
 from torch import float64 as fl64
 from matplotlib import pyplot as plt
 from SALib import ProblemSpec
@@ -146,8 +145,8 @@ class GraphRegTrainer:
         self.target = train_target
         self.val_features = val_features
         self.val_targets = val_targets
-        # fill nans for correct regularization
-        self.weights_matrix = np.nan_to_num(weights_matrix)
+        # Unknown distances have zero RBF affinity.
+        self.weights_matrix = np.where(np.isfinite(weights_matrix), weights_matrix, np.inf)
         self.base_indices = base_indices
         self.num_epochs = num_epochs
         self.batch_size = batch_size
@@ -194,30 +193,30 @@ class GraphRegTrainer:
         Loss = (1/2N^2) * sum_ij (A_ij * ||f(i) - f(j)||^2)
         where A=exp(-W**2) and W is the precomputed distance matrix and f(i) are model predictions.
         Args:
-            all_predictions: model predictions for all points [N, output_dim]
-            batch_indices: indices of the current batch (optional). If provided,
-                           computes loss only for pairs within the batch.
+            all_predictions: predictions in batch order, or landmark order if batch_indices is None
+            batch_indices: dataset indices of the current batch. Only pairs of landmarks
+                           present in the batch contribute to the loss.
         Returns:
             graph_loss: scalar regularization loss value
         """
-        F = all_predictions.cpu().detach().numpy()
+        predictions = all_predictions
+        distances = self.weights_matrix
         if batch_indices is not None:
-            # loss calculates only on graph base points to save weights_matrix dimensionality
-            real_indices_in_base = np.intersect1d(batch_indices,
-                                                  self.base_indices)  # find batch indices which are in base
-            indices_in_batch_indices = np.argwhere(np.isin(batch_indices, real_indices_in_base))[:, 0]
-            F = F[indices_in_batch_indices]
-            prediction_dists = pairwise_distances(F, F) ** 2
+            _, batch_positions, base_positions = np.intersect1d(batch_indices, self.base_indices, return_indices=True)
+            batch_positions = torch.as_tensor(batch_positions, device=predictions.device)
+            predictions = predictions.index_select(0, batch_positions)
+            distances = distances[np.ix_(base_positions, base_positions)]
 
-            # find valid indices to cut weights_matrix with base dimensionality
-            indices_in_base = np.argwhere(np.isin(self.base_indices, real_indices_in_base))[:, 0]
-            batch_weights_matrix = self.weights_matrix[indices_in_base][:, indices_in_base]
-            graph_loss = np.sum(prediction_dists * np.exp(-batch_weights_matrix ** 2)) / (
-                        2 * len(real_indices_in_base) ** 2)
-        else:
-            prediction_dists = pairwise_distances(F, F) ** 2
-            graph_loss = np.sum(prediction_dists * np.exp(-self.weights_matrix ** 2)) / (2 * F.shape[0] ** 2)
-        return graph_loss
+        n_points = predictions.size(0)
+        if n_points == 0:
+            return predictions.sum()
+        if predictions.ndim == 1:
+            predictions = predictions.unsqueeze(1)
+
+        distances = torch.as_tensor(distances, device=predictions.device, dtype=predictions.dtype)
+        affinity = torch.exp(-distances.square())
+        prediction_dists = torch.cdist(predictions, predictions).square()
+        return (prediction_dists * affinity).sum() / (2 * n_points ** 2)
 
     def train(self, plot_convergence: bool = False, adaptive_lambda=False,
               early_stopping_patience: int = 100, adaptive_lambda_window: int = 100):
