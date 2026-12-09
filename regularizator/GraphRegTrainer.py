@@ -1,3 +1,4 @@
+import copy
 import os
 import time
 from typing import Callable
@@ -233,6 +234,8 @@ class GraphRegTrainer:
         """
         self.model.train()
 
+        self.best_model = None
+        self.best_epoch = 0
         best_val_loss = float('inf')
         increasing_counter = 0
 
@@ -307,23 +310,21 @@ class GraphRegTrainer:
                 self.convergence_history['val_loss'].append(val_model_loss)
                 print(f'  Val   - Model loss: {val_model_loss:.6f}')
 
-                if early_stopping_patience is not None:
-                    if val_model_loss < best_val_loss:
-                        best_val_loss = val_model_loss
-                        self.best_model = self.model
-                        self.best_epoch = epoch + 1
+                if np.isfinite(val_model_loss) and val_model_loss < best_val_loss:
+                    best_val_loss = val_model_loss
+                    self.best_model = copy.deepcopy(self.model)
+                    self.best_epoch = epoch + 1
 
-                    if len(self.convergence_history['val_loss']) > no_changes_epochs:
-                        mean_val_loss = np.mean(self.convergence_history['val_loss'][:-no_changes_epochs])
-                        if val_model_loss < mean_val_loss:
-                            increasing_counter = 0
-                        else:
-                            increasing_counter += 1
-                            print(
-                                f'Patience epoch: {increasing_counter}/{early_stopping_patience}')
-                            if increasing_counter >= early_stopping_patience:
-                                print(f'\nEarly stopping triggered at epoch {epoch + 1}')
-                                break
+                if early_stopping_patience is not None and len(self.convergence_history['val_loss']) > no_changes_epochs:
+                    mean_val_loss = np.mean(self.convergence_history['val_loss'][:-no_changes_epochs])
+                    if val_model_loss < mean_val_loss:
+                        increasing_counter = 0
+                    else:
+                        increasing_counter += 1
+                        print(f'Patience epoch: {increasing_counter}/{early_stopping_patience}')
+                        if increasing_counter >= early_stopping_patience:
+                            print(f'\nEarly stopping triggered at epoch {epoch + 1}')
+                            break
 
             if adaptive_lambda == 'sobol' and epoch == adaptive_lambda_window:
                 lam_nn, lam_graph = get_adaptive_lambda_sobol(
@@ -355,11 +356,12 @@ class GraphRegTrainer:
         val_loss = self.convergence_history['val_loss']
         model_lambda = self.convergence_history['model_lambda']
         graph_lambda = self.convergence_history['graph_lambda']
+        has_best = 0 < self.best_epoch <= len(val_loss)
 
         fig1, axes = plt.subplots(1, 2, figsize=(15, 5))
         epochs = range(1, len(combined_loss) + 1)
         axes[0].plot(epochs, combined_loss, label='Combined Loss', color='blue', linewidth=2)
-        if len(val_loss) != 0 and self.best_epoch is not None and self.best_epoch <= len(combined_loss):
+        if has_best:
             axes[0].axvline(x=self.best_epoch, color='gray', linestyle='--',
                             linewidth=1.5, alpha=0.7, label=f'Best Val Epoch ({self.best_epoch})')
             axes[0].axhline(y=combined_loss[self.best_epoch - 1], color='gray', linestyle='--',
@@ -377,7 +379,7 @@ class GraphRegTrainer:
             axes[1].plot(epochs, np.array(model_loss)*np.array(model_lambda), label='Model Loss', color='green', linewidth=2)
             axes[1].plot(epochs, np.array(graph_loss)*np.array(graph_lambda), label='Graph Loss', color='red', linewidth=2)
 
-            if len(val_loss) != 0 and self.best_epoch != 0 and self.best_epoch <= len(model_loss):
+            if has_best:
                 axes[1].axvline(x=self.best_epoch, color='gray', linestyle='--',
                                 linewidth=1.5, alpha=0.7, label=f'Best Val Epoch ({self.best_epoch})')
                 axes[1].axhline(y=model_loss[self.best_epoch - 1], color='green', linestyle='--',
@@ -405,20 +407,17 @@ class GraphRegTrainer:
             val_epochs = range(1, len(val_loss) + 1)
             ax.plot(val_epochs, val_loss, label='Validation Loss',
                     color='orange', linewidth=2, alpha=0.9, linestyle='-', markersize=4)
-            if self.best_epoch is not None and self.best_epoch <= len(model_loss):
+            if has_best:
                 ax.axvline(x=self.best_epoch, color='red', linestyle='--',
                            linewidth=2, alpha=0.8, label=f'Best Epoch ({self.best_epoch})')
-                if self.best_epoch <= len(val_loss):
-                    best_val_loss = val_loss[self.best_epoch - 1]
-                else:
-                    best_val_loss = val_loss[-1] if val_loss else 0
+                best_val_loss = val_loss[self.best_epoch - 1]
                 ax.plot(self.best_epoch, best_val_loss, 'r', markersize=5,
                         markerfacecolor='red', markeredgecolor='darkred', markeredgewidth=2,
                         label=f'Best Val Loss: {best_val_loss:.4f}')
                 ax.axhline(y=best_val_loss, color='red', linestyle=':',
                            linewidth=1, alpha=0.5)
             train_info = f'Training epochs: {len(combined_loss)}\n'
-            if self.best_epoch is not None:
+            if has_best:
                 train_info += f'Best epoch: {self.best_epoch}\n'
                 train_info += f'Final train loss: {model_loss[-1]:.6f}\n'
                 train_info += f'Best val loss: {best_val_loss:.6f}'
