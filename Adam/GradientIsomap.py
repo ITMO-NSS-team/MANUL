@@ -116,6 +116,17 @@ class GradientIsomap:
 
             isomap_optim.zero_grad(set_to_none=True)
             isomap_loss.backward()
+            for parameter in isomap_model.parameters():
+                if parameter.grad is None:
+                    continue
+                finite = torch.isfinite(parameter.grad)
+                if finite.all():
+                    continue
+                if finite.any():
+                    parameter.grad.masked_fill_(~finite, 0)
+                else:
+                    # AdamW skips momentum and weight decay when the gradient is None.
+                    parameter.grad = None
             isomap_optim.step()
             print(f'epoch {epoch}/{self.epochs},  loss={losses[-1]}, lr={isomap_optim.param_groups[0]["lr"]}')
 
