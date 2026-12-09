@@ -1,4 +1,5 @@
 import torch
+from torch import nn
 
 
 def svd_flip(u, v=None, u_based_decision=True):
@@ -27,7 +28,12 @@ def svd_flip(u, v=None, u_based_decision=True):
         v *= signs[:, None]
     return u, v
 
-class KernelCenterer():
+class KernelCenterer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('K_fit_rows_', None, persistent=False)
+        self.register_buffer('K_fit_all_', None, persistent=False)
+
     def fit(self, K):
         n_samples = K.shape[0]
         self.K_fit_rows_ = torch.sum(K, axis=0) / n_samples
@@ -52,10 +58,15 @@ class KernelCenterer():
         return K
 
 
-class KernelPCA():
+class KernelPCA(nn.Module):
     def __init__(self, n_components=None, eigval_choice='MDS'):
+        super().__init__()
         self.n_components = n_components
         self.eigval_choice = eigval_choice
+        self._centerer = KernelCenterer()
+        self.register_buffer('eigenvalues_', None, persistent=False)
+        self.register_buffer('eigenvectors_', None, persistent=False)
+        self.register_buffer('eigenpos', None, persistent=False)
 
     def choose_position(self, mode='MDS'):
         if mode == 'MDS':
@@ -69,8 +80,8 @@ class KernelPCA():
             c_2l = torch.sum(sorted_eigenvalues)
             pos_ptr = len(sorted_eigenvalues) - 1
             neg_ptr = 0
-            selected_pos = torch.zeros(self.n_components, dtype=torch.int)
-            selected_neg = torch.zeros(self.n_components, dtype=torch.int)
+            selected_pos = sorted_indices.new_zeros(self.n_components)
+            selected_neg = sorted_indices.new_zeros(self.n_components)
             pos_count = neg_count = 0
             for _ in range(self.n_components):
                 if c_2l < 0:
@@ -98,8 +109,8 @@ class KernelPCA():
             c_2l = torch.sum(sorted_eigenvalues)
             pos_ptr = len(sorted_eigenvalues) - 1
             neg_ptr = 0
-            selected_pos = torch.zeros(self.n_components, dtype=torch.int)
-            selected_neg = torch.zeros(self.n_components, dtype=torch.int)
+            selected_pos = sorted_indices.new_zeros(self.n_components)
+            selected_neg = sorted_indices.new_zeros(self.n_components)
             pos_count = neg_count = 0
             for _ in range(self.n_components):
                 pos_val = sorted_eigenvalues[pos_ptr]
@@ -140,7 +151,6 @@ class KernelPCA():
         self.eigenvectors_ = self.eigenvectors_[:, self.eigenpos]
 
     def fit(self, K):
-        self._centerer = KernelCenterer()
         self._fit_transform_in_place(K)
         return self
 

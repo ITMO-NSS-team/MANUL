@@ -18,14 +18,14 @@ def numpy_seed():
     np.random.set_state(state)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="GradientIsomap currently requires CUDA")
 def test_gradient_isomap_learns_s_curve_geometry(tmp_path, monkeypatch, numpy_seed):
     points, targets = s_curve(n_samples=49, normalize=False)
     points = (points - points.mean(axis=0)) / points.std(axis=0).max()
     targets = (targets - targets.min()) / (targets.max() - targets.min())
     landmarks = memory_efficient_fps(points, n_samples=16, batch_size=32)
-    features = torch.as_tensor(points[landmarks], dtype=torch.float32, device="cuda")
-    labels = torch.as_tensor(targets[landmarks], dtype=torch.float32, device="cuda")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    features = torch.as_tensor(points[landmarks], dtype=torch.float32, device=device)
+    labels = torch.as_tensor(targets[landmarks], dtype=torch.float32, device=device)
 
     # Keep real training and checkpoint writes while skipping figure rendering.
     monkeypatch.setattr("Adam.GradientIsomap.create_visualization", lambda *args: None)

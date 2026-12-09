@@ -3,9 +3,6 @@ from torch import nn
 from Adam.KernelPCA import KernelPCA
 
 
-device = 'cuda'
-
-
 def smacof_single_pytorch(
     dissimilarities,
     n_components=2,
@@ -49,7 +46,7 @@ def smacof_single_pytorch(
         X = X_new
         dis = torch.norm(X, dim=1).sum()
         if dis < 1e-6:
-            dis = torch.tensor(1e-6, device=device)
+            dis = D.new_tensor(1e-6)
 
         normalized_stress = stress / dis
         if verbose >= 2:
@@ -164,20 +161,25 @@ class IsomapNN(nn.Module):
         super().__init__()
         self.n_components = n_components
         self.n_neighbors = n_neighbors
-        self.distances_matrix = weights_initial_assumption
+        self.register_buffer('distances_matrix', weights_initial_assumption, persistent=False)
+        self.register_buffer('dist_matrix_', None, persistent=False)
+        self.register_buffer('embedding_', None, persistent=False)
+        self.register_buffer('refined_embedding_', None, persistent=False)
         self._init_weights(weights_initial_assumption)
         self.kernel_pca_ = KernelPCA(n_components=self.n_components,eigval_choice=eigval_choice)
 
     def update_distance_matrix(self):
-        matrix = torch.zeros(self.distances_matrix.size(0), self.distances_matrix.size(1)).to(device)
-        matrix[self.params_inds_in_matrix[:, 0], self.params_inds_in_matrix[:, 1]] = abs(self.layer)
-        matrix[self.params_inds_in_matrix[:, 1], self.params_inds_in_matrix[:, 0]] = abs(self.layer)
+        matrix = self.layer.new_zeros(self.distances_matrix.shape)
+        rows, cols = self.params_inds_in_matrix.unbind(dim=1)
+        weights = self.layer.abs()
+        matrix[rows, cols] = weights
+        matrix[cols, rows] = weights
         self.distances_matrix = matrix
 
     def _init_weights(self, distances_matrix):
         upper_diag = torch.triu(distances_matrix, diagonal=1)
         params_inds = torch.nonzero(upper_diag)
-        self.params_inds_in_matrix = params_inds
+        self.register_buffer('params_inds_in_matrix', params_inds, persistent=False)
         values = upper_diag[params_inds[:, 0], params_inds[:, 1]]
         self.layer = torch.nn.Parameter(values)
 
@@ -208,7 +210,7 @@ class IsomapNN(nn.Module):
     def _compute_test_shortest_paths_simple(self, test_distances):
         n_test = test_distances.size(0)
         n_train = self.dist_matrix_.size(0)
-        G_X = torch.full((n_test, n_train), float('inf'), dtype=test_distances.dtype).to(device)
+        G_X = test_distances.new_full((n_test, n_train), float('inf'))
         for i in range(n_test):
             distances = test_distances[i]
             neighbors = torch.topk(distances, self.n_neighbors, largest=False).indices
@@ -244,7 +246,7 @@ class IsomapNN(nn.Module):
     def _double_centering(self, distances):
         """Perform double centering on the distance matrix."""
         n_samples = distances.size(0)
-        H = torch.eye(n_samples, device=distances.device) - (1 / n_samples) * torch.ones((n_samples, n_samples), device=distances.device)
+        H = torch.eye(n_samples, device=distances.device, dtype=distances.dtype) - 1 / n_samples
         K = -0.5 * H @ (distances ** 2) @ H
         return K
 
@@ -263,7 +265,7 @@ class IsomapNN(nn.Module):
         G = self.dist_matrix_**2
         G *= -0.5
 
-        G_reg = G + torch.eye(G.size(0), device=G.device) * 1e-6
+        G_reg = G + torch.eye(G.size(0), device=G.device, dtype=G.dtype) * 1e-6
 
         self.embedding_ = self.kernel_pca_.fit_transform(G_reg)
 
@@ -274,7 +276,9 @@ class IsomapNN(nn.Module):
             return self.embedding_
 
     def transform(self, test_distances,SMACOF_refine = False):
-
+        if self.dist_matrix_ is None:
+            raise ValueError('Fit IsomapNN before calling transform.')
+        test_distances = test_distances.to(self.dist_matrix_)
         G_X = self._compute_test_shortest_paths(test_distances,optimized=True)
 
         if SMACOF_refine:
